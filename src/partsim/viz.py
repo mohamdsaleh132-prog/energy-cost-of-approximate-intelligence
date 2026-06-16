@@ -84,6 +84,47 @@ def animate(history: np.ndarray, save_path: str | Path, bounds=None, title=None,
     return save_path
 
 
+def plot_benchmark(result, save_path: str | Path):
+    """Two-panel benchmark figure from a `benchmark.SweepResult`.
+
+    Left: wall-time vs particle count (log-log) per backend.
+    Right: GPU speedup over the CPU baseline vs particle count.
+    """
+    ns = result.particle_counts
+    fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(12, 5))
+
+    for name, times in result.times.items():
+        ax1.plot(ns, [t * 1e3 for t in times], marker="o", label=name)
+    ax1.set_xscale("log")
+    ax1.set_yscale("log")
+    ax1.set_xlabel("particles (N)")
+    ax1.set_ylabel(f"time for {result.n_steps} steps (ms)")
+    ax1.set_title("Wall-time vs particle count")
+    ax1.grid(True, which="both", alpha=0.3)
+    ax1.legend()
+
+    gpu = result.gpu_name()
+    if gpu is not None:
+        speed = result.speedup(gpu)
+        ax2.plot(ns, speed, marker="o", color="tab:green", label=f"{gpu} vs {result.baseline}")
+        ax2.axhline(1.0, ls="--", c="gray", alpha=0.7, label="parity (1x)")
+        ax2.set_xscale("log")
+        ax2.set_xlabel("particles (N)")
+        ax2.set_ylabel("speedup (x)")
+        ax2.set_title("GPU speedup over CPU baseline")
+        ax2.grid(True, which="both", alpha=0.3)
+        ax2.legend()
+    else:
+        ax2.text(0.5, 0.5, "no GPU backend available", ha="center", va="center")
+        ax2.set_axis_off()
+
+    fig.tight_layout()
+    Path(save_path).parent.mkdir(parents=True, exist_ok=True)
+    fig.savefig(save_path, dpi=120)
+    plt.close(fig)
+    return save_path
+
+
 def show_live(history: np.ndarray, bounds=None, title=None, stride=2):
     """Open an interactive animated window. Requires a display.
 

@@ -80,9 +80,48 @@ The `Backend` protocol in `engine.py` keeps the step rule independent of who com
 the next checkpoint can drop in a GPU (PyTorch/MPS) backend — and eventually a WebGPU compute
 shader — without changing the driver.
 
+## Checkpoint 2 — GPU-parallel sim + CPU-vs-GPU speedup ✅
+
+Particle updates are **embarrassingly parallel**: every particle applies the same
+`v += a·dt; x += v·dt` independently, so thousands of them can update at once on a GPU. This
+checkpoint adds a PyTorch backend (`TorchBackend`) that implements the *same* `Backend`
+protocol as the NumPy one — drop-in interchangeable — and runs on the GPU (Metal/MPS here,
+CUDA elsewhere). A benchmark sweeps the particle count and times the integration loop on each
+backend.
+
+### Run
+
+```bash
+pip install -e ".[gpu]"     # adds torch
+python scripts/bench_gpu.py
+python scripts/bench_gpu.py --steps 200 --repeats 5
+```
+
+### What it shows
+
+There's a **crossover**: at small N the GPU is *slower* — kernel-launch overhead dominates a
+tiny workload — but as N grows it pulls ahead. On the dev machine (Apple M4, 100 steps):
+
+| N | numpy-cpu | torch-mps | speedup |
+|---|---|---|---|
+| 1,000 | 0.8 ms | 4.5 ms | 0.18× |
+| 10,000 | 5.6 ms | 8.7 ms | 0.65× |
+| 100,000 | 54.6 ms | 13.3 ms | 4.1× |
+| 1,000,000 | 803 ms | 276 ms | 2.9× |
+| 4,000,000 | 3116 ms | 881 ms | 3.5× |
+
+`outputs/gpu_speedup.png` plots wall-time vs N (log-log) and the GPU speedup curve. The
+takeaway: parallel hardware only pays off once the problem is big enough to saturate it —
+the hardware-efficiency story made concrete. (Numbers vary by machine and thermals; the
+benchmark also reports `torch-cpu` to separate framework overhead from the GPU effect.)
+
+> **Fairness:** all backends use float32, state stays on-device through the loop (no per-step
+> host↔device copies), GPU work is synchronized before the timer stops, and we report the
+> best of several repeats after warmup. A torch-vs-numpy parity test guarantees the GPU
+> computes the same trajectory as the CPU baseline.
+
 ## Roadmap
 
-2. GPU-parallel sim (PyTorch/MPS) + CPU-vs-GPU speedup benchmark.
 3. A neural-net position predictor + the accuracy/energy/latency measurement harness.
 4. Three controlled "efficiency knob" experiments (model size, input quality, architecture).
 5. Full README narrative, honest about measurement limitations.
