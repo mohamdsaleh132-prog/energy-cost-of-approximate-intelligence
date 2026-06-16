@@ -120,9 +120,56 @@ benchmark also reports `torch-cpu` to separate framework overhead from the GPU e
 > best of several repeats after warmup. A torch-vs-numpy parity test guarantees the GPU
 > computes the same trajectory as the CPU baseline.
 
+## Checkpoint 3 — NN predictor + measurement harness ✅
+
+The learned task: given a particle's `n_history` most recent positions, predict where it will
+be `horizon` steps ahead. A small MLP (physics-informed: inputs are made translation-relative,
+the target is a displacement) is trained against the simulator. Then a measurement harness
+scores **three ways to predict** on held-out trajectories:
+
+| method | what it does | RMSE vs truth | FLOPs/pred | energy (proxy) |
+|---|---|---|---|---|
+| `exact-integration` | reconstruct velocity, integrate the physics forward | ~1e-15 m (exact) | 84 | 8.4e-10 J |
+| `nn-fp32` | one MLP forward pass | ~2.6e-4 m | 9,730 | 9.7e-8 J |
+| `nn-fp16` | same MLP at half precision | ~3.7e-4 m | 9,730 | 4.9e-8 J |
+
+(Numbers from the dev machine; yours will vary slightly.)
+
+### Run
+
+```bash
+python scripts/train_and_measure.py
+python scripts/train_and_measure.py --epochs 300 --horizon 20 --hidden 128 128
+```
+
+Produces `outputs/nn_training_curve.png` and `outputs/accuracy_vs_energy.png`.
+
+### The honest finding
+
+For this *known, trivial* physics, exact integration wins on every axis — it's both more
+accurate **and** ~100× cheaper than the network. That's the point, stated honestly: a neural
+net is a stand-in for situations where you *don't* have the governing equations (or they're
+too expensive to evaluate). What this checkpoint establishes is the **measuring apparatus** —
+and even here you can already see the energy cost of approximation, and that dropping the
+network to 16-bit roughly **halves** its energy proxy for a small accuracy hit. Checkpoint 4
+turns that into controlled curves.
+
+### Energy is a proxy — and we say so
+
+No NVIDIA GPU here means no NVML power readings. Energy is estimated as
+`FLOPs × JOULES_PER_FLOP × (precision_bits/32)` — exact FLOP counts, an order-of-magnitude
+energy-per-FLOP constant, and a precision factor. It's a *model*, not a wall-power
+measurement; absolute scale is uncertain but it's consistent across predictors, so relative
+comparisons hold. The `PowerSampler` interface in `measure.py` is built so a real sampler
+(e.g. macOS `powermetrics`, sudo) can replace the proxy later without changing callers.
+Latency is reported separately as a directly-measured second cost axis.
+
+New modules: `nn.py` (dataset + model + training), `predictors.py` (unified `Predictor` API
+for the three methods), `measure.py` (FLOP counting, latency timing, `PowerSampler`,
+`evaluate`).
+
 ## Roadmap
 
-3. A neural-net position predictor + the accuracy/energy/latency measurement harness.
 4. Three controlled "efficiency knob" experiments (model size, input quality, architecture).
 5. Full README narrative, honest about measurement limitations.
 

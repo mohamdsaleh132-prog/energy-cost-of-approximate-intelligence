@@ -125,6 +125,44 @@ def plot_benchmark(result, save_path: str | Path):
     return save_path
 
 
+def plot_training_curve(history: dict, save_path: str | Path):
+    """Plot train/val loss vs epoch from a training-history dict."""
+    fig, ax = plt.subplots(figsize=(7, 4.5))
+    ax.plot(history["train_loss"], label="train")
+    ax.plot(history["val_loss"], label="val")
+    ax.set_yscale("log")
+    ax.set_xlabel("epoch")
+    ax.set_ylabel("MSE loss (normalized residual)")
+    ax.set_title("NN predictor training")
+    ax.grid(True, which="both", alpha=0.3)
+    ax.legend()
+    fig.tight_layout()
+    Path(save_path).parent.mkdir(parents=True, exist_ok=True)
+    fig.savefig(save_path, dpi=120)
+    plt.close(fig)
+    return save_path
+
+
+def plot_accuracy_energy(results, save_path: str | Path, title=None):
+    """Scatter of accuracy (RMSE) vs energy proxy for a list of MeasurementResult."""
+    fig, ax = plt.subplots(figsize=(7.5, 5))
+    for r in results:
+        ax.scatter(r.energy_proxy_j, r.rmse, s=80)
+        ax.annotate(r.name, (r.energy_proxy_j, r.rmse),
+                    textcoords="offset points", xytext=(8, 4), fontsize=9)
+    ax.set_xscale("log")
+    ax.set_yscale("log")
+    ax.set_xlabel("energy per prediction (proxy, joules)")
+    ax.set_ylabel("accuracy: RMSE vs ground truth (m)")
+    ax.set_title(title or "Accuracy vs energy: three ways to predict")
+    ax.grid(True, which="both", alpha=0.3)
+    fig.tight_layout()
+    Path(save_path).parent.mkdir(parents=True, exist_ok=True)
+    fig.savefig(save_path, dpi=120)
+    plt.close(fig)
+    return save_path
+
+
 def show_live(history: np.ndarray, bounds=None, title=None, stride=2):
     """Open an interactive animated window. Requires a display.
 
