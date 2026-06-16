@@ -63,7 +63,7 @@ def main():
 
     accel = (0.0, -9.81)
     predictors = [
-        IntegratorPredictor(accel, args.dt, args.horizon),
+        IntegratorPredictor(accel, args.dt, args.horizon, drag_coeff=spec.drag_coeff),
         NNPredictor(copy.deepcopy(model).float(), train_ds.scale, args.n_history, device,
                     name="nn-fp32", precision_bits=32),
         NNPredictor(copy.deepcopy(model), train_ds.scale, args.n_history, device,

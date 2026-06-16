@@ -27,19 +27,36 @@ def test_dataset_shapes_and_relative_encoding():
     np.testing.assert_allclose(rel_windows[:, -1, :], 0.0, atol=1e-6)
 
 
-def test_integrator_predictor_is_essentially_exact():
-    """The physics method reproduces the simulator: RMSE ~ 0 on its own data."""
-    spec = DatasetSpec(n_history=4, horizon=10, n_trajectories=50, traj_len=80, dt=0.01, seed=2)
+@pytest.mark.parametrize("drag", [0.0, 0.02])
+def test_integrator_predictor_is_essentially_exact(drag):
+    """The physics method reproduces the simulator (with or without drag)."""
+    spec = DatasetSpec(n_history=4, horizon=10, n_trajectories=50, traj_len=80, dt=0.01,
+                       drag_coeff=drag, seed=2)
     ds = make_dataset(spec)
-    pred = IntegratorPredictor(accel=(0.0, -9.81), dt=spec.dt, horizon=spec.horizon)
+    pred = IntegratorPredictor(accel=(0.0, -9.81), dt=spec.dt, horizon=spec.horizon,
+                               drag_coeff=drag)
     out = pred.predict(ds.windows)
     rmse = np.sqrt(((out - ds.targets) ** 2).sum(axis=1).mean())
     assert rmse < 1e-9, f"integrator should be exact, got rmse={rmse}"
 
 
+def test_drag_makes_dynamics_nonlinear():
+    """With drag on, trajectories differ from the frictionless parabola, and a
+    linear integrator that ignores drag is no longer exact."""
+    spec = DatasetSpec(n_history=4, horizon=10, n_trajectories=30, traj_len=80, dt=0.01,
+                       drag_coeff=0.05, seed=5)
+    ds = make_dataset(spec)
+    # An integrator that wrongly assumes no drag should now have real error.
+    no_drag = IntegratorPredictor((0.0, -9.81), spec.dt, spec.horizon, drag_coeff=0.0)
+    err = np.sqrt(((no_drag.predict(ds.windows) - ds.targets) ** 2).sum(axis=1).mean())
+    assert err > 1e-3, f"drag should make the frictionless model inexact, err={err}"
+
+
 def test_integrator_flop_count():
-    pred = IntegratorPredictor(accel=(0.0, -9.81), dt=0.01, horizon=10)
+    pred = IntegratorPredictor(accel=(0.0, -9.81), dt=0.01, horizon=10, drag_coeff=0.0)
     assert pred.flops_per_prediction == 4 + 10 * 8
+    drag_pred = IntegratorPredictor(accel=(0.0, -9.81), dt=0.01, horizon=10, drag_coeff=0.02)
+    assert drag_pred.flops_per_prediction == 4 + 10 * 14
 
 
 def test_mlp_flops_matches_hand_count():

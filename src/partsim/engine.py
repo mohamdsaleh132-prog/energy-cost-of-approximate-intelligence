@@ -72,7 +72,10 @@ class Simulation:
 
         pos, vel = self.pos, self.vel
         for k in range(1, cfg.n_steps + 1):
-            pos, vel = self.backend.step(pos, vel, self.accel, cfg.dt)
+            # Acceleration may depend on velocity (quadratic drag). For the
+            # frictionless case this is just constant gravity.
+            accel = cfg.acceleration(vel)
+            pos, vel = self.backend.step(pos, vel, accel, cfg.dt)
             if cfg.floor_bounce:
                 pos, vel = _apply_floor(pos, vel, cfg.floor_y, cfg.restitution)
             history[k] = pos

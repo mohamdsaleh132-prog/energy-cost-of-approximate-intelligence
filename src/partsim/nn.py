@@ -36,6 +36,11 @@ class DatasetSpec:
     n_trajectories: int = 400   # distinct simulated particles
     traj_len: int = 120         # steps per trajectory
     dt: float = 0.01
+    # Quadratic air drag makes the dynamics nonlinear, so model capacity and
+    # architecture actually matter (frictionless motion is affine in the input
+    # window and a linear model solves it exactly). 0.0 recovers free flight;
+    # 0.1 is a strong-drag regime that yields a clean accuracy-energy frontier.
+    drag_coeff: float = 0.1
     seed: int = 0
 
 
@@ -46,6 +51,7 @@ def _simulate_trajectories(spec: DatasetSpec) -> np.ndarray:
         n_steps=spec.traj_len,
         dt=spec.dt,
         seed=spec.seed,
+        drag_coeff=spec.drag_coeff,
         # a wide spread of launches so the model sees varied motion
         speed_range=(5.0, 18.0),
         angle_range_deg=(10.0, 90.0),

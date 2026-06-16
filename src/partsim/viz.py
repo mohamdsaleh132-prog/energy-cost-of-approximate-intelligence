@@ -163,6 +163,68 @@ def plot_accuracy_energy(results, save_path: str | Path, title=None):
     return save_path
 
 
+def plot_sweep_frontier(points, save_path: str | Path, title=None, annotate=True,
+                        baseline=None):
+    """Accuracy (RMSE) vs energy proxy for a list of sweep.SweepPoint.
+
+    Used for Knob A (model size) and Knob C (architecture). Error bars show the
+    across-seed std of RMSE; energy is deterministic per config. An optional
+    `baseline` (name, energy, rmse) marks the exact-integration reference.
+    """
+    fig, ax = plt.subplots(figsize=(8, 5.5))
+    xs = [p.energy_proxy_j for p in points]
+    ys = [p.rmse_mean for p in points]
+    yerr = [p.rmse_std for p in points]
+    ax.errorbar(xs, ys, yerr=yerr, fmt="o-", capsize=3, color="tab:blue", label="NN configs")
+    if annotate:
+        for p in points:
+            ax.annotate(p.label, (p.energy_proxy_j, p.rmse_mean),
+                        textcoords="offset points", xytext=(6, 5), fontsize=8)
+    if baseline is not None:
+        name, bx, by = baseline
+        ax.scatter([bx], [by], marker="*", s=180, color="tab:green", zorder=5, label=name)
+    ax.set_xscale("log")
+    ax.set_yscale("log")
+    ax.set_xlabel("energy per prediction (proxy, joules)")
+    ax.set_ylabel("accuracy: RMSE vs ground truth (m)")
+    ax.set_title(title or "Accuracy vs energy")
+    ax.grid(True, which="both", alpha=0.3)
+    ax.legend()
+    fig.tight_layout()
+    Path(save_path).parent.mkdir(parents=True, exist_ok=True)
+    fig.savefig(save_path, dpi=120)
+    plt.close(fig)
+    return save_path
+
+
+def plot_noise_curve(points, save_path: str | Path, title=None):
+    """RMSE vs the swept independent variable (e.g. input noise sigma).
+
+    Used for Knob B. Each point's `.x` is the independent variable; error bars
+    are across-seed RMSE std. A twin annotation reminds that energy is constant.
+    """
+    xs = [p.x for p in points]
+    ys = [p.rmse_mean for p in points]
+    yerr = [p.rmse_std for p in points]
+    fig, ax = plt.subplots(figsize=(8, 5.5))
+    ax.errorbar(xs, ys, yerr=yerr, fmt="o-", capsize=3, color="tab:red")
+    ax.set_yscale("log")
+    ax.set_xlabel("input noise sigma (m of Gaussian sensor noise)")
+    ax.set_ylabel("accuracy: RMSE vs ground truth (m)")
+    ax.set_title(title or "Knob B: accuracy vs input quality (fixed model, fixed energy)")
+    ax.grid(True, which="both", alpha=0.3)
+    if points and points[0].energy_proxy_j:
+        ax.text(0.97, 0.05,
+                f"compute energy fixed at ~{points[0].energy_proxy_j:.1e} J/pred",
+                transform=ax.transAxes, ha="right", va="bottom", fontsize=9,
+                bbox=dict(boxstyle="round", fc="white", alpha=0.7))
+    fig.tight_layout()
+    Path(save_path).parent.mkdir(parents=True, exist_ok=True)
+    fig.savefig(save_path, dpi=120)
+    plt.close(fig)
+    return save_path
+
+
 def show_live(history: np.ndarray, bounds=None, title=None, stride=2):
     """Open an interactive animated window. Requires a display.
 

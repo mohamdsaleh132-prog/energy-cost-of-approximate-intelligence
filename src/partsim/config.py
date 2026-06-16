@@ -37,6 +37,13 @@ class SimConfig:
     # World bounds, used only for plotting limits.
     bounds: tuple[float, float, float, float] = (-1.0, 30.0, -1.0, 12.0)  # xmin,xmax,ymin,ymax
 
+    # Optional quadratic air drag: acceleration gains a term -c*|v|*v. With
+    # c=0 the motion is a closed-form parabola (used by CP1's analytic check).
+    # With c>0 there is no simple closed form and the motion is genuinely
+    # nonlinear -- this is what makes "learning to predict" a non-trivial task
+    # (a linear model can solve the frictionless case exactly).
+    drag_coeff: float = 0.0
+
     # Optional floor collision. Off by default so the analytic closed form
     # remains an exact reference for the integrator (free flight). Turn on for
     # a livelier demo animation.
@@ -63,4 +70,18 @@ class SimConfig:
 
     @property
     def accel(self) -> np.ndarray:
+        """Constant part of the acceleration (gravity)."""
         return np.asarray(self.gravity, dtype=np.float64)
+
+    def acceleration(self, vel: np.ndarray) -> np.ndarray:
+        """Total acceleration at the given velocity (gravity minus drag).
+
+        For drag_coeff == 0 this is just constant gravity. Otherwise it adds
+        quadratic drag -c*|v|*v, which makes acceleration velocity-dependent
+        (and the dynamics nonlinear). Shapes: vel (N, 2) -> accel (N, 2).
+        """
+        g = self.accel
+        if self.drag_coeff <= 0.0:
+            return g
+        speed = np.linalg.norm(vel, axis=1, keepdims=True)
+        return g - self.drag_coeff * speed * vel

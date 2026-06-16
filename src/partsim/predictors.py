@@ -44,14 +44,24 @@ class Predictor(Protocol):
 class IntegratorPredictor:
     """Exact-physics method: estimate velocity, integrate forward `horizon` steps."""
 
-    def __init__(self, accel, dt: float, horizon: int, name: str = "exact-integration"):
+    def __init__(self, accel, dt: float, horizon: int, drag_coeff: float = 0.0,
+                 name: str = "exact-integration"):
         self.accel = np.asarray(accel, dtype=np.float64)
         self.dt = float(dt)
         self.horizon = int(horizon)
+        self.drag_coeff = float(drag_coeff)
         self.name = name
         self.precision_bits = 32
-        # velocity estimate: 2 sub + 2 div = 4 flops; each step: v+=a*dt (4) + x+=v*dt (4)
-        self.flops_per_prediction = 4 + self.horizon * 8
+        # velocity estimate (4 flops) + per step Euler update (8 flops); with
+        # drag each step also computes -c*|v|*v (~6 extra flops).
+        per_step = 8 + (6 if self.drag_coeff > 0 else 0)
+        self.flops_per_prediction = 4 + self.horizon * per_step
+
+    def _accel(self, v: np.ndarray) -> np.ndarray:
+        if self.drag_coeff <= 0.0:
+            return self.accel
+        speed = np.linalg.norm(v, axis=1, keepdims=True)
+        return self.accel - self.drag_coeff * speed * v
 
     def predict(self, windows: np.ndarray) -> np.ndarray:
         w = np.asarray(windows, dtype=np.float64)
@@ -61,7 +71,7 @@ class IntegratorPredictor:
         pos = p_last.copy()
         v = vel.copy()
         for _ in range(self.horizon):
-            v = v + self.accel * self.dt
+            v = v + self._accel(v) * self.dt
             pos = pos + v * self.dt
         return pos
 
