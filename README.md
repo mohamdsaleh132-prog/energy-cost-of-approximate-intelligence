@@ -1,15 +1,109 @@
 # Computational Efficiency: the energy cost of approximate intelligence
 
-> **Thesis:** Approximate intelligence has a measurable energy cost. This project
-> measures the tradeoff between **accuracy**, **energy**, and **latency** when you predict
-> 2D particle motion three different ways — and shows how that tradeoff shifts when you turn
-> three different "efficiency knobs."
+> **Thesis.** I built this because I'm genuinely concerned about how much energy we spend on
+> computation — and how casually we spend it. The prevailing instinct is *bigger*: bigger
+> models, more compute, scale until it works. But scale has a cost, and most of the time we're
+> overpaying for it.
+>
+> This project measures that overpayment in a controlled setting. A neural network burned
+> roughly **70× the energy of a closed-form equation** to predict the same motion — and did it
+> *less accurately*. That's the core finding: **when the exact answer exists, learning it is
+> pure waste.** And even when you genuinely need to approximate, there's a point where spending
+> more energy stops buying you accuracy at all.
+>
+> Being efficient and mindful about how we structure these systems isn't optional anymore —
+> it's the job. Measuring where the spending stops paying off, and refusing to overpay, is what
+> a new standard for sustainable computing has to be built on.
 
-This is a portfolio project built **incrementally**, one runnable checkpoint at a time. The
-full narrative (parametric motion → discrete integration → GPU parallelism → learned
-approximation → the three-knob tradeoff) lands in the final checkpoint. Right now we are at:
+## Overview
 
-## Checkpoint 1 — CPU parametric particle simulator ✅
+This project measures the three-way tradeoff between **accuracy**, **energy**, and
+**latency** when predicting 2D particle motion, and shows how that tradeoff shifts as you
+turn three "efficiency knobs."
+
+A particle moves under gravity and quadratic air drag. We predict where it will be a fixed
+horizon into the future **three ways**:
+
+1. **Exact integration** — reconstruct velocity from the recent positions and step the
+   physics forward. This is the ground-truth method (and the data generator).
+2. **A small neural network** — an MLP trained to map recent positions → future position,
+   a stand-in for the realistic case where you *don't* have the governing equations.
+3. **The same network, shrunk / reduced-precision** — the "make it cheaper" lever.
+
+For each predictor we report accuracy (RMSE vs the simulator), a FLOPs-based **energy proxy**,
+and directly-measured **latency**. Then three controlled experiments each vary **one** thing
+— model size, input quality, architecture — to trace one clean curve apiece.
+
+The project is built **incrementally** as five independently runnable checkpoints, from a
+pure-NumPy CPU simulator up to the full knob study.
+
+## Quick start
+
+```bash
+pip install -e .            # core: numpy, matplotlib, pillow
+pip install -e ".[dev]"     # + pytest
+pip install -e ".[gpu]"     # + torch (needed from Checkpoint 2 on)
+```
+
+Run the pieces:
+
+```bash
+# Checkpoint 1 — CPU simulator + visuals
+python scripts/run_cpu_sim.py
+python scripts/run_cpu_sim.py --live          # interactive window (needs a display)
+
+# Checkpoint 2 — CPU-vs-GPU benchmark
+python scripts/bench_gpu.py
+
+# Checkpoint 3 — train the NN + measure all three predictors
+python scripts/train_and_measure.py
+
+# Checkpoint 4 — the three knob experiments
+python experiments/knob_a.py                  # model size
+python experiments/knob_b.py                  # input quality (sensor noise)
+python experiments/knob_c.py                  # architecture at matched FLOPs
+
+# Tests
+pytest -q
+```
+
+All scripts write figures to `outputs/`.
+
+## Repo structure
+
+```
+src/partsim/
+  config.py          # SimConfig: gravity, dt, drag, initial conditions, seed
+  physics.py         # analytic closed-form ground truth (position/velocity of t)
+  integrators.py     # semi-implicit (symplectic) Euler step
+  engine.py          # Backend protocol + NumpyBackend + Simulation driver
+  backends_torch.py  # TorchBackend (MPS/CUDA) — same Backend protocol
+  benchmark.py       # CPU-vs-GPU sweep over particle count
+  nn.py              # dataset + MLP predictor + training (best-checkpoint selection)
+  predictors.py      # unified Predictor API: integrator / NN (fp32 / fp16)
+  measure.py         # FLOP counting, latency timing, PowerSampler, evaluate()
+  sweep.py           # multi-seed config harness shared by the knob experiments
+  viz.py             # trajectory PNG, GIF, benchmark + frontier + noise charts
+scripts/
+  run_cpu_sim.py     # CP1 entry point
+  bench_gpu.py       # CP2 benchmark
+  train_and_measure.py  # CP3 train + measure
+experiments/
+  knob_a.py  knob_b.py  knob_c.py   # CP4 controlled studies
+tests/
+  test_physics.py  test_backends.py  test_predict_measure.py  test_sweep.py
+outputs/             # generated figures (sample charts committed; bulk gitignored)
+```
+
+The `Backend` protocol in `engine.py` keeps the integration step rule independent of who
+computes it: CP1 ships `NumpyBackend`, CP2 adds `TorchBackend`, and a future WebGPU compute
+shader could implement the same interface without touching the driver.
+
+---
+
+# The five checkpoints
+
+## Checkpoint 1 — CPU parametric simulator ✅
 
 A vectorized 2D projectile simulator (NumPy), validated against the closed-form physics.
 
@@ -20,160 +114,206 @@ position(t) = x0 + v0·t + ½·a·t²
 velocity(t) = v0 + a·t
 ```
 
-The simulator does **not** use that formula. Instead it advances motion by *numerical
-integration* — stepping time forward in small increments `dt`:
+The simulator does **not** use that formula. It advances motion by *numerical integration* —
+stepping time forward in small increments `dt`:
 
 ```
 v ← v + a·dt      (semi-implicit / symplectic Euler)
 x ← x + v·dt
 ```
 
-This is the discrete version of calculus integration. The closed form above is what you get
-as `dt → 0`. Checkpoint 1 proves this: it measures the gap between the discrete integrator
-and the analytic solution, and shows that gap shrink (roughly linearly — Euler is
-first-order) as `dt` shrinks.
-
-### Install
-
-```bash
-pip install -e .            # installs numpy, matplotlib, pillow
-pip install -e ".[dev]"     # also installs pytest
-```
-
-### Run
-
-```bash
-python scripts/run_cpu_sim.py            # prints accuracy summary; writes outputs/
-python scripts/run_cpu_sim.py --live     # interactive animated window (needs a display)
-python scripts/run_cpu_sim.py --bounce --particles 30 --steps 400   # livelier demo
-```
-
-You should see:
-- a printed **max position error vs the analytic closed form** (small, and smaller for
-  smaller `dt`),
-- `outputs/trajectories.png` — a fan of parabolic arcs,
-- `outputs/sim.gif` — the particles in motion.
-
-### Test
-
-```bash
-pytest -q
-```
-
-Tests cover: integrator-vs-analytic agreement, error decreasing as `dt` halves
-(≈ first-order convergence), and projectile apex timing/symmetry.
-
-### Layout
-
-```
-src/partsim/
-  config.py       # SimConfig: gravity, dt, initial conditions, seed
-  physics.py      # analytic closed-form ground truth
-  integrators.py  # semi-implicit Euler step (the discrete integrator)
-  engine.py       # Backend protocol + NumpyBackend + Simulation driver
-  viz.py          # trajectory PNG, animated GIF, optional live window
-scripts/run_cpu_sim.py
-tests/test_physics.py
-```
-
-The `Backend` protocol in `engine.py` keeps the step rule independent of who computes it, so
-the next checkpoint can drop in a GPU (PyTorch/MPS) backend — and eventually a WebGPU compute
-shader — without changing the driver.
+This is the discrete form of calculus integration; the closed form above is the `dt → 0`
+limit. CP1 proves it by measuring the gap between the discrete integrator and the analytic
+solution, and showing that gap shrink (roughly linearly — Euler is first-order) as `dt`
+shrinks. Tests cover integrator-vs-analytic agreement, first-order convergence, and projectile
+apex timing/symmetry.
 
 ## Checkpoint 2 — GPU-parallel sim + CPU-vs-GPU speedup ✅
 
 Particle updates are **embarrassingly parallel**: every particle applies the same
-`v += a·dt; x += v·dt` independently, so thousands of them can update at once on a GPU. This
-checkpoint adds a PyTorch backend (`TorchBackend`) that implements the *same* `Backend`
-protocol as the NumPy one — drop-in interchangeable — and runs on the GPU (Metal/MPS here,
-CUDA elsewhere). A benchmark sweeps the particle count and times the integration loop on each
-backend.
+`v += a·dt; x += v·dt` independently, so thousands update at once on a GPU. `TorchBackend`
+implements the same `Backend` protocol as the NumPy one (drop-in interchangeable) and runs on
+Metal/MPS here (CUDA elsewhere). A benchmark sweeps the particle count and times the loop on
+each backend.
 
-### Run
-
-```bash
-pip install -e ".[gpu]"     # adds torch
-python scripts/bench_gpu.py
-python scripts/bench_gpu.py --steps 200 --repeats 5
-```
-
-### What it shows
-
-There's a **crossover**: at small N the GPU is *slower* — kernel-launch overhead dominates a
-tiny workload — but as N grows it pulls ahead. On the dev machine (Apple M4, 100 steps):
+A *representative* run (Apple M4, 100 steps) — **absolute numbers vary with thermals and
+load; treat them as illustrative, not a fixed quantity:**
 
 | N | numpy-cpu | torch-mps | speedup |
 |---|---|---|---|
-| 1,000 | 0.8 ms | 4.5 ms | 0.18× |
-| 10,000 | 5.6 ms | 8.7 ms | 0.65× |
-| 100,000 | 54.6 ms | 13.3 ms | 4.1× |
-| 1,000,000 | 803 ms | 276 ms | 2.9× |
-| 4,000,000 | 3116 ms | 881 ms | 3.5× |
+| 1,000 | 0.4 ms | 3.8 ms | 0.11× |
+| 10,000 | 2.9 ms | 4.0 ms | 0.73× |
+| 100,000 | 27.1 ms | 11.0 ms | 2.5× |
+| 1,000,000 | 345 ms | 129 ms | 2.7× |
+| 4,000,000 | 1463 ms | 544 ms | 2.7× |
 
-`outputs/gpu_speedup.png` plots wall-time vs N (log-log) and the GPU speedup curve. The
-takeaway: parallel hardware only pays off once the problem is big enough to saturate it —
-the hardware-efficiency story made concrete. (Numbers vary by machine and thermals; the
-benchmark also reports `torch-cpu` to separate framework overhead from the GPU effect.)
+There's a **crossover**: at small N the GPU is *slower* (kernel-launch overhead dominates a
+tiny workload); past ~100k particles it pulls clearly ahead. Parallel hardware only pays off
+once the problem is big enough to saturate it. `outputs/gpu_speedup.png` plots wall-time vs N
+(log-log) and the speedup curve. The **shape** of that curve — slow-then-crossover-then-plateau
+— is the reproducible finding; the peak multiple itself drifts run to run (we've seen anywhere
+from ~2.5× to ~4.5× on the same machine depending on thermal state and background load), which
+is exactly why a GPU benchmark should be read as a trend, not a single number.
 
 > **Fairness:** all backends use float32, state stays on-device through the loop (no per-step
 > host↔device copies), GPU work is synchronized before the timer stops, and we report the
-> best of several repeats after warmup. A torch-vs-numpy parity test guarantees the GPU
-> computes the same trajectory as the CPU baseline.
+> best of several repeats after warmup. A torch-vs-numpy parity test guarantees identical
+> trajectories.
 
 ## Checkpoint 3 — NN predictor + measurement harness ✅
 
 The learned task: given a particle's `n_history` most recent positions, predict where it will
-be `horizon` steps ahead. A small MLP (physics-informed: inputs are made translation-relative,
-the target is a displacement) is trained against the simulator. Then a measurement harness
-scores **three ways to predict** on held-out trajectories:
+be `horizon` steps ahead. A small, physics-informed MLP (inputs made translation-relative, the
+target a displacement) is trained against the simulator. The harness then scores **three
+predictors** on held-out trajectories:
 
 | method | what it does | RMSE vs truth | FLOPs/pred | energy (proxy) |
 |---|---|---|---|---|
-| `exact-integration` | reconstruct velocity, integrate the physics forward | ~1e-15 m (exact) | 84 | 8.4e-10 J |
-| `nn-fp32` | one MLP forward pass | ~2.6e-4 m | 9,730 | 9.7e-8 J |
-| `nn-fp16` | same MLP at half precision | ~3.7e-4 m | 9,730 | 4.9e-8 J |
+| `exact-integration` | reconstruct velocity, integrate the physics forward (with drag) | 2.1e-15 m (exact) | 144 | 1.4e-9 J |
+| `nn-fp32` | one MLP forward pass | 9.0e-4 m | 9,730 | 9.7e-8 J |
+| `nn-fp16` | same MLP at half precision | 9.3e-4 m | 9,730 | 4.9e-8 J |
 
-(Numbers from the dev machine; yours will vary slightly.)
+(Seeded run — `train_and_measure.py` fixes the init seed, so these reproduce exactly; the
+energy proxy and FLOP counts are deterministic regardless.) Produces
+`outputs/nn_training_curve.png` and `outputs/accuracy_vs_energy.png`.
 
-### Run
+**The honest finding.** For this *known* physics, exact integration wins on every axis — both
+more accurate **and** ~70× cheaper than the network. That's the point, stated plainly: a neural
+net earns its keep only when you *lack* the governing equations or they're too expensive to
+evaluate. What CP3 delivers is the **measuring apparatus** — and even here you can see the
+energy cost of approximation, and that dropping to 16-bit roughly **halves** the energy proxy
+for a small accuracy hit. CP4 turns that into controlled curves.
 
-```bash
-python scripts/train_and_measure.py
-python scripts/train_and_measure.py --epochs 300 --horizon 20 --hidden 128 128
-```
+## Checkpoint 4 — three efficiency knobs ✅
 
-Produces `outputs/nn_training_curve.png` and `outputs/accuracy_vs_energy.png`.
+Each experiment varies **one** thing and holds the rest fixed, runs across multiple seeds, and
+reports RMSE mean ± std with the deterministic energy proxy. (On why the learned task uses air
+drag, and how we know these results aren't artifacts of one drag value, see *Methodology*.)
 
-### The honest finding
+### Knob A — model size (`experiments/knob_a.py`)
 
-For this *known, trivial* physics, exact integration wins on every axis — it's both more
-accurate **and** ~100× cheaper than the network. That's the point, stated honestly: a neural
-net is a stand-in for situations where you *don't* have the governing equations (or they're
-too expensive to evaluate). What this checkpoint establishes is the **measuring apparatus** —
-and even here you can already see the energy cost of approximation, and that dropping the
-network to 16-bit roughly **halves** its energy proxy for a small accuracy hit. Checkpoint 4
-turns that into controlled curves.
+Width sweep, clean diminishing-returns frontier:
 
-### Energy is a proxy — and we say so
+| width | params | energy (J) | RMSE (m) | ± |
+|---|---|---|---|---|
+| 8 | 90 | 1.8e-9 | 6.73e-3 | 1.2e-3 |
+| 16×16 | 450 | 9.0e-9 | 2.91e-3 | 5.1e-4 |
+| 32×32 | 1,410 | 2.8e-8 | 1.87e-3 | 3.0e-4 |
+| 64×64 | 4,866 | 9.7e-8 | 1.07e-3 | 5.8e-5 |
+| 128×128 | 17,922 | 3.6e-7 | 5.59e-4 | 2.8e-5 |
+| 256×256 | 68,610 | 1.4e-6 | 4.94e-4 | 2.8e-5 |
 
-No NVIDIA GPU here means no NVML power readings. Energy is estimated as
-`FLOPs × JOULES_PER_FLOP × (precision_bits/32)` — exact FLOP counts, an order-of-magnitude
-energy-per-FLOP constant, and a precision factor. It's a *model*, not a wall-power
-measurement; absolute scale is uncertain but it's consistent across predictors, so relative
-comparisons hold. The `PowerSampler` interface in `measure.py` is built so a real sampler
-(e.g. macOS `powermetrics`, sudo) can replace the proxy later without changing callers.
-Latency is reported separately as a directly-measured second cost axis.
+Accuracy improves steeply, then plateaus: the last 4× of parameters (128×128 → 256×256) buys
+~11%. More capacity costs more energy for ever-smaller accuracy gains.
 
-New modules: `nn.py` (dataset + model + training), `predictors.py` (unified `Predictor` API
-for the three methods), `measure.py` (FLOP counting, latency timing, `PowerSampler`,
-`evaluate`).
+### Knob B — input quality (`experiments/knob_b.py`)
 
-## Roadmap
+Fixed 64×64 model; Gaussian sensor noise added to the **held-out** inputs only (trained on
+clean data):
 
-4. Three controlled "efficiency knob" experiments (model size, input quality, architecture).
-5. Full README narrative, honest about measurement limitations.
+| σ (sensor noise) | RMSE (m) | ± |
+|---|---|---|
+| 0.0 | 1.07e-3 | 5.8e-5 |
+| 0.001 | 8.66e-3 | 2.9e-4 |
+| 0.005 | 4.29e-2 | 1.5e-3 |
+| 0.01 | 8.56e-2 | 2.9e-3 |
+| 0.05 | 4.08e-1 | 1.1e-2 |
+| 0.1 | 7.47e-1 | 1.6e-2 |
 
-> **Note on hardware:** this project was developed on an Apple M4 (no NVIDIA GPU). The GPU
-> path uses PyTorch's Metal (MPS) backend, and since NVML/nvidia-smi power readings are
-> unavailable, energy is measured with a **FLOPs × latency proxy** (documented as a proxy,
-> not wall-power) with a pluggable interface for real power sampling later.
+Compute is **constant** (9,730 FLOPs) the whole way — accuracy degrades ~700× across the noise
+range. The cost of bad input is pure accuracy loss you can't buy back with more compute.
+
+### Knob C — architecture at matched FLOPs (`experiments/knob_c.py`)
+
+Same compute budget (~2.5–2.9k FLOPs, 16% spread), different shapes:
+
+| shape | params | RMSE (m) | ± |
+|---|---|---|---|
+| **shallow-wide** (128) | 1,410 | **6.88e-4** | 6.3e-5 |
+| medium (32×32) | 1,410 | 1.87e-3 | 3.0e-4 |
+| deep (24×24×24) | 1,466 | 2.65e-3 | 7.4e-4 |
+| deep (16×16×16×16×16) | 1,266 | 2.23e-3 | 9.3e-4 |
+
+At equal compute, **shallow-and-wide wins decisively** (≈3–4×), and the deeper nets also carry
+the widest error bars. For this low-dimensional, mildly-nonlinear task, depth costs accuracy
+and stability.
+
+## Checkpoint 5 — this README
+
+The full narrative tying it together: parametric motion → discrete integration → GPU
+parallelism → learned approximation → the three-knob tradeoff — with the methodology and
+honesty sections below.
+
+---
+
+## Methodology
+
+### The bug that almost shipped
+
+When I first ran the model-size experiment, the result was backwards — bigger models performed
+*worse*, with huge error bars. Instead of accepting it or tuning until it looked right, I
+stopped and instrumented the training: logging train loss, validation loss, and error per model
+size, per seed.
+
+The cause was subtle. My harness evaluated each model at its **final epoch** — but the bigger
+models found their best solution partway through training and then drifted past it, overfitting.
+By the final epoch they looked terrible, and how far each had drifted was random per seed, which
+is what inflated the error bars. The small models never overfit, so they were unaffected.
+
+The fix was to select each model's **best-validation checkpoint** instead of its final-epoch
+weights — standard early-stopping-style model selection. That turned the curve into the clean
+diminishing-returns frontier I expected and collapsed the error bars by 20–30×. I'm documenting
+this because the broken version would have looked plausible enough to ship — and catching it was
+the most important thing I did in this project.
+
+### Why the learned task has air drag
+
+Frictionless projectile motion is *affine* in the input
+window — the future position is a linear function of the recent positions — so a plain linear
+model solves it essentially exactly, and the model-size and architecture knobs become
+meaningless (everything ties at the bottom). Adding quadratic drag (`a = g − c·|v|·v`) makes
+the dynamics genuinely **nonlinear**, so capacity and architecture actually matter and a real
+accuracy–energy frontier appears. Drag defaults to `0` in `SimConfig` (so the CP1 free-flight
+analytic checks stay exact) and to `0.1` in the learning task's `DatasetSpec`.
+
+### The knob results aren't an artifact of one drag value
+
+A single-seed robustness check across drag ∈ {0.05, 0.1, 0.2} confirms both headline findings
+hold (RMSE in meters):
+
+| | drag 0.05 | drag 0.1 | drag 0.2 |
+|---|---|---|---|
+| **Knob A** (8 → 256×256) | monotone ↓ | monotone ↓ | monotone ↓ |
+| **Knob C** best shape | shallow-wide | shallow-wide | shallow-wide |
+
+The Knob A diminishing-returns frontier shows steep gains then a plateau at every drag (with
+adjacent large models tying within single-seed noise *on the plateau* — which is what
+"diminishing returns" means), and shallow-wide wins Knob C at all three drags by ≈2–4×.
+
+---
+
+## Limitations & honesty
+
+A few things this project measures honestly, and a few it doesn't.
+
+**The energy numbers are a proxy, not measured watts.** Energy here is computed from FLOPs and
+latency, not read from a power meter on the chip. I built a `PowerSampler` hook so real
+`powermetrics` wall-power could be plugged in later, but every energy figure in this README is
+an estimate of compute cost, not measured joules.
+
+**The fp16 energy savings are assumed, not measured.** fp16 and fp32 have the same FLOP count in
+my accounting, so fp16's lower energy comes from an assumed precision factor (16/32). On real
+hardware the actual savings depend on whether the workload is compute- or memory-bound and
+whether dedicated fp16 units exist — so "fp16 is nearly free" is modeled, not proven.
+
+**Of the three axes, latency is the only one measured directly.** Accuracy is real (against
+ground truth) and latency is timed on-device, but energy is derived from those. The honest
+ranking of confidence: accuracy and latency are hard data; energy is an informed estimate.
+
+This entire project runs on a MacBook (Apple M4) — no datacenter GPU, no CUDA, no NVIDIA
+tooling. The GPU work uses PyTorch's Metal (MPS) backend, and because the M4 exposes no NVML
+power interface, energy is the FLOPs-based proxy described above rather than measured wall-power.
+None of this affects correctness: the physics, the training, and the accuracy results are
+hardware-independent and reproduce bit-for-bit (CP1, CP4) on any machine. The constraint shaped
+the tooling choices, not the validity of the results — and it means the whole project is
+reproducible on a laptop, not a cluster.

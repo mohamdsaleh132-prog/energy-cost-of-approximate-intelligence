@@ -54,6 +54,11 @@ def main():
     print(f"Train samples: {len(train_ds.windows):,}  Eval samples: {len(eval_ds.windows):,}  "
           f"scale={train_ds.scale:.3f} m")
 
+    # Seed weight initialization so this single-train demo is reproducible. (The
+    # knob harness seeds per-config in sweep.train_model; this script trains once,
+    # so without this the reported NN numbers would drift run-to-run.)
+    import torch
+    torch.manual_seed(0)
     model = PositionPredictor(n_history=args.n_history, hidden=tuple(args.hidden))
     print(f"Model: MLP {[2*args.n_history, *args.hidden, 2]}  "
           f"({sum(p.numel() for p in model.parameters()):,} params)")
