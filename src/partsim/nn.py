@@ -163,6 +163,19 @@ def train(model: PositionPredictor, dataset: Dataset, cfg: TrainConfig | None = 
     loss_fn = nn.MSELoss()
     history = {"train_loss": [], "val_loss": []}
 
+    # Best-validation-checkpoint selection. Training a fixed number of epochs and
+    # keeping the *final* weights is a trap for high-capacity models: with Adam at
+    # a fixed lr and no regularization they reach a low-val basin early, then drift
+    # out and overfit, so the final epoch can be hundreds of times worse than the
+    # best one seen. We therefore track the lowest val loss and restore those
+    # weights at the end -- the honest "best this capacity achieves" measurement,
+    # and the thing that makes the model-size frontier monotonic instead of an
+    # artifact of which arbitrary epoch we stopped on.
+    import copy
+
+    best_val = float("inf")
+    best_state = copy.deepcopy(model.state_dict())
+
     n = len(Xtr)
     for _ in range(cfg.epochs):
         model.train()
@@ -180,6 +193,12 @@ def train(model: PositionPredictor, dataset: Dataset, cfg: TrainConfig | None = 
 
         model.eval()
         with torch.no_grad():
-            history["val_loss"].append(loss_fn(model(Xva), Yva).item())
+            val_loss = loss_fn(model(Xva), Yva).item()
+        history["val_loss"].append(val_loss)
+        if val_loss < best_val:
+            best_val = val_loss
+            best_state = copy.deepcopy(model.state_dict())
 
+    model.load_state_dict(best_state)
+    history["best_val_loss"] = best_val
     return model, history
